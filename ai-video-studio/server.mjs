@@ -39,6 +39,8 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const { messages } = await readRequestBody(req);
+    // 只保留最近 20 条历史消息
+    const recentMessages = messages.slice(-20);
 
     if (
       !Array.isArray(messages) || messages.length === 0 || !messages.every((item) =>
@@ -68,7 +70,7 @@ const server = http.createServer(async (req, res) => {
               role: 'system',
               content: '你是一个专业的 AI 视频创作助手，擅长脚本生成和视频分镜设计。',
             },
-            ...messages,
+            ...recentMessages,
           ],
           stream: true,
         }),

@@ -52,3 +52,53 @@
   border: 1px solid #e5e7eb;
   border-bottom-left-radius: 4px;
 }
+
+/* AI 消息内容容器 */
+.message-item__content {
+  flex: 1;
+  min-width: 0;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  position: relative;
+}
+
+/* 复制按钮 */
+.message-item__copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #9ca3af;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  z-index: 1;
+}
+
+.message-item__copy:hover {
+  background: #f3f4f6;
+  color: #374151;
+}
+
+/* 恢复气泡宽度约束 */
+.message-item__content .message-item__bubble {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 用户消息恢复右对齐 */
+.message-item--user .message-item__content {
+  margin-left: auto;
+  align-items: flex-end;
+}
+
+.message-item--user .message-item__bubble {
+  margin-left: auto;
+}
