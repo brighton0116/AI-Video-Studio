@@ -51,6 +51,18 @@ const tools = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'get_project_info',
+      description: '获取当前 AI 视频项目的基本信息',
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: [],
+      },
+    },
+  },
 ];
 // 工具执行函数
 const toolHandlers = {
@@ -107,44 +119,61 @@ const toolHandlers = {
       },
     };
   },
+  get_project_info: () => {
+    return {
+      success: true,
+      data: {
+        project_name: 'AI Video Studio',
+        project_type: 'AI 视频创作平台',
+        features: [
+          'AI 视频脚本生成',
+          'AI 视频分镜生成',
+          '多轮 AI 对话',
+          'Function Calling 工具调用',
+        ],
+        status: '开发中',
+      },
+    };
+  },
 };
 // 执行 AI 返回的工具调用
 async function executeToolCalls(toolCalls) {
-  const toolMessages = [];
+  const toolMessages = await Promise.all(
+    Array.from(toolCalls.values()).map(async (toolCall) => {
+      try {
+        const functionName = toolCall.function.name;
+        const handler = toolHandlers[functionName];
 
-  for (const toolCall of toolCalls.values()) {
-    try {
-      const functionName = toolCall.function.name;
-      const handler = toolHandlers[functionName];
+        // 检查工具是否在白名单中
+        if (!handler) {
+          throw new Error(`不支持的工具：${functionName}`);
+        }
 
-      // 检查工具是否在白名单中
-      if (!handler) {
-        throw new Error(`不支持的工具：${functionName}`);
+        // 解析 AI 返回的 JSON 参数
+        const args = JSON.parse(
+          toolCall.function.arguments || '{}'
+        );
+
+        // 执行工具
+        const result = await handler(args);
+
+        return {
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          content: JSON.stringify(result),
+        };
+      } catch (error) {
+        return {
+          role: 'tool',
+          tool_call_id: toolCall.id,
+          content: JSON.stringify({
+            success: false,
+            error: error.message,
+          }),
+        };
       }
-
-      // 解析 AI 返回的 JSON 参数
-      const args = JSON.parse(toolCall.function.arguments || '{}');
-
-      // 执行对应工具
-      const result = await handler(args);
-
-      toolMessages.push({
-        role: 'tool',
-        tool_call_id: toolCall.id,
-        content: JSON.stringify(result),
-      });
-    } catch (error) {
-      // 工具执行失败，也要把错误结果交回 AI
-      toolMessages.push({
-        role: 'tool',
-        tool_call_id: toolCall.id,
-        content: JSON.stringify({
-          success: false,
-          error: error.message,
-        }),
-      });
-    }
-  }
+    })
+  );
 
   return toolMessages;
 }
@@ -156,17 +185,53 @@ if (!API_KEY || !BASE_URL || !MODEL) {
   throw new Error('缺少必要的 AI 环境变量');
 }
 
+// 请求体最大限制：1MB
+const MAX_BODY_SIZE = 1024 * 1024;
+
 async function readRequestBody(req) {
   let body = '';
+  let bodySize = 0;
 
   for await (const chunk of req) {
+    bodySize += Buffer.byteLength(chunk);
+
+    // 超过 1MB，拒绝请求
+    if (bodySize > MAX_BODY_SIZE) {
+      const error = new Error('请求体过大，最大允许 1MB');
+      error.statusCode = 413;
+      throw error;
+    }
+
     body += chunk;
   }
 
-  return JSON.parse(body || '{}');
+  try {
+    return JSON.parse(body || '{}');
+  } catch (error) {
+    const jsonError = new Error('请求体不是有效的 JSON');
+    jsonError.statusCode = 400;
+    throw jsonError;
+  }
 }
 
 const server = http.createServer(async (req, res) => {
+  // CORS 跨域配置
+  const allowedOrigin = 'http://localhost:5173';
+  const origin = req.headers.origin;
+
+  if (origin === allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+
+  // 处理浏览器 OPTIONS 预检请求
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   if (req.url !== '/api/chat' || req.method !== 'POST') {
     res.writeHead(404);
     res.end('Not Found');
@@ -188,8 +253,11 @@ const server = http.createServer(async (req, res) => {
       !Array.isArray(messages) ||
       messages.length === 0 ||
       !messages.every((item) =>
+        item !== null &&
+        typeof item === 'object' &&
         ['user', 'assistant'].includes(item.role) &&
-        typeof item.content === 'string'
+        typeof item.content === 'string' &&
+        item.content.length <= 10000
       ) ||
       messages[messages.length - 1].role !== 'user'
     ) {
@@ -261,10 +329,11 @@ const server = http.createServer(async (req, res) => {
 
         if (done) {
           buffer += decoder.decode();
-          break;
+          // 强制结束最后一个 SSE 事件，确保它也能被解析
+          buffer += '\n\n';
+        } else {
+          buffer += decoder.decode(value, { stream: true });
         }
-
-        buffer += decoder.decode(value, { stream: true });
 
         const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() ?? '';
@@ -281,7 +350,6 @@ const server = http.createServer(async (req, res) => {
           if (data === '[DONE]') {
             break streamLoop;
           }
-
         const parsed = JSON.parse(data);
         const delta = parsed.choices?.[0]?.delta;
 
@@ -321,6 +389,9 @@ const server = http.createServer(async (req, res) => {
             current.function.arguments += item.function.arguments;
           }
         }
+          if (done) {
+            break;
+          }
 
           if (typeof content === 'string' && content) {
             res.write(
@@ -390,12 +461,13 @@ const server = http.createServer(async (req, res) => {
 
           if (done) {
             secondBuffer += secondDecoder.decode();
-            break;
+            // 强制结束最后一个 SSE 事件，确保它也能被解析
+            secondBuffer += '\n\n';
+          } else {
+            secondBuffer += secondDecoder.decode(value, {
+              stream: true,
+            });
           }
-
-          secondBuffer += secondDecoder.decode(value, {
-            stream: true,
-          });
 
           const events = secondBuffer.split(/\r?\n\r?\n/);
           secondBuffer = events.pop() ?? '';
@@ -422,6 +494,9 @@ const server = http.createServer(async (req, res) => {
               );
             }
           }
+          if (done) {
+            break;
+          }
         }
       } finally {
         secondReader.releaseLock();
@@ -439,11 +514,15 @@ const server = http.createServer(async (req, res) => {
     console.error('AI 请求失败：', error.message);
 
     if (!res.headersSent) {
-      res.writeHead(502, {
+      const statusCode = error.statusCode || 502;
+      res.writeHead(statusCode, {
         'Content-Type': 'application/json; charset=utf-8',
       });
+
       res.end(JSON.stringify({
-        error: 'AI 服务调用失败，请检查 API 配置',
+        error: error.statusCode
+          ? error.message
+          : 'AI 服务调用失败，请检查 API 配置',
       }));
     } else if (!res.destroyed) {
       res.write(
