@@ -19,7 +19,7 @@ function deriveTitle(content: string) {
 
 async function readChatStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  onContent: (content: string) => void
+  onContent: (content: string) => void,
 ) {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -108,7 +108,7 @@ function App() {
         return prev.map((item) => (item.id === id ? nextItem : item));
       });
     },
-    []
+    [],
   );
 
   const handleNewChat = () => {
@@ -182,8 +182,8 @@ function App() {
         prev.map((item) =>
           item.id === assistantId
             ? { ...item, content: assistantContent }
-            : item
-        )
+            : item,
+        ),
       );
       upsertConversation(conversationId, nextTitle, [
         ...baseMessages,
@@ -193,6 +193,14 @@ function App() {
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
+
+    // 设置 60 秒超时
+    let hasTimedOut = false;
+
+    const timeoutId = window.setTimeout(() => {
+      hasTimedOut = true;
+      abortController.abort();
+    }, 60_000);
 
     try {
       const response = await fetch("/api/chat", {
@@ -224,7 +232,11 @@ function App() {
         applyAssistantContent(assistantContent + chunk);
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+      if (
+        error instanceof DOMException &&
+        error.name === "AbortError" &&
+        !hasTimedOut
+      ) {
         return;
       }
 
@@ -232,14 +244,18 @@ function App() {
         return;
       }
 
-      const errorText =
-        error instanceof Error ? error.message : "回复失败，请稍后重试。";
+      const errorText = hasTimedOut
+        ? "AI 响应超时（60 秒），请稍后重试。"
+        : error instanceof Error
+          ? error.message
+          : "回复失败，请稍后重试。";
       applyAssistantContent(
         assistantContent
           ? `${assistantContent}\n\n[错误] ${errorText}`
-          : `抱歉，生成回复时出错：${errorText}`
+          : `抱歉，生成回复时出错：${errorText}`,
       );
     } finally {
+      clearTimeout(timeoutId);
       if (abortControllerRef.current === abortController) {
         abortControllerRef.current = null;
       }
