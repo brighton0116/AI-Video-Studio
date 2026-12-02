@@ -26,13 +26,22 @@ try {
   console.log(JSON.stringify(result.tools, null, 2));
 
   // 调用 get_project_info 工具
-  const callResult = await client.callTool({
+  const projectResult = await client.callTool({
     name: 'get_project_info',
     arguments: {}
   });
 
-  console.log('\n=== 工具调用结果 ===');
-  console.log(JSON.stringify(callResult, null, 2));
+  console.log('\n=== 项目信息 ===');
+  console.log(JSON.stringify(projectResult, null, 2));
+
+  // 调用 get_knowledge_stats 工具
+  const statsResult = await client.callTool({
+    name: 'get_knowledge_stats',
+    arguments: {}
+  });
+
+  console.log('\n=== 知识库统计 ===');
+  console.log(JSON.stringify(statsResult, null, 2));
 } catch (error) {
   console.error('\nMCP 测试失败：', error);
 } finally {
