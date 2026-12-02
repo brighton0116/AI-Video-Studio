@@ -42,6 +42,17 @@ try {
 
   console.log('\n=== 知识库统计 ===');
   console.log(JSON.stringify(statsResult, null, 2));
+
+  // 调用 search_knowledge 工具
+  const searchResult = await client.callTool({
+    name: 'search_knowledge',
+    arguments: {
+      query: 'React 如何使用 useState 管理组件状态？'
+    }
+  });
+
+  console.log('\n=== 知识库检索结果 ===');
+  console.log(JSON.stringify(searchResult, null, 2));
 } catch (error) {
   console.error('\nMCP 测试失败：', error);
 } finally {

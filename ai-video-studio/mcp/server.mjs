@@ -5,6 +5,7 @@ import * as z from 'zod/v4';
 import fs from 'node:fs';
 import path from 'node:path';
 import { searchKnowledge } from '../rag/retriever.mjs';
+import 'dotenv/config';
 
 // 创建 MCP Server
 function createServer() {
