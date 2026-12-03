@@ -2,10 +2,64 @@
 import http from 'node:http';
 import 'dotenv/config';
 import { searchKnowledge } from './rag/retriever.mjs';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const PORT = 3001;
 // Agent 最大执行轮数，防止无限调用工具
 const MAX_AGENT_ITERATIONS = 5;
+// MCP Client 实例
+let mcpClient = null;
+let mcpTransport = null;
+let mcpTools = [];
+
+// 将 MCP 工具转换为 Function Calling 格式
+function convertMcpToolsToFunctions() {
+  return mcpTools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: `mcp_${tool.name}`,
+      description: tool.description || '',
+      parameters: tool.inputSchema
+    }
+  }));
+}
+// 连接 MCP Server
+async function connectMcpServer() {
+  try {
+    mcpClient = new Client(
+      {
+        name: 'ai-video-studio-host',
+        version: '1.0.0'
+      },
+      {
+        capabilities: {}
+      }
+    );
+
+    mcpTransport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['mcp/server.mjs'],
+      cwd: process.cwd()
+    });
+
+    await mcpClient.connect(mcpTransport);
+
+    const result = await mcpClient.listTools();
+    mcpTools = result.tools || [];
+    console.log('MCP 工具列表：');
+    console.log(JSON.stringify(mcpTools, null, 2));
+
+    console.log(
+      `MCP Server 连接成功，发现 ${mcpTools.length} 个工具`
+    );
+  } catch (error) {
+    console.error('MCP Server 连接失败：', error.message);
+    mcpClient = null;
+    mcpTransport = null;
+    mcpTools = [];
+  }
+}
 // AI 可调用的工具定义
 const tools = [
   {
@@ -139,26 +193,71 @@ const toolHandlers = {
     };
   },
 };
+
+// 合并本地工具和 MCP 工具
+function getAllTools() {
+  return [
+    ...tools,
+    ...convertMcpToolsToFunctions()
+  ];
+}
 // 执行 AI 返回的工具调用
 async function executeToolCalls(toolCalls) {
   const toolMessages = await Promise.all(
     Array.from(toolCalls.values()).map(async (toolCall) => {
       try {
         const functionName = toolCall.function.name;
-        const handler = toolHandlers[functionName];
-
-        // 检查工具是否在白名单中
-        if (!handler) {
-          throw new Error(`不支持的工具：${functionName}`);
-        }
+        console.log('Agent 正在调用工具：', functionName);
 
         // 解析 AI 返回的 JSON 参数
         const args = JSON.parse(
           toolCall.function.arguments || '{}'
         );
 
-        // 执行工具
-        const result = await handler(args);
+        let result;
+
+        // MCP 工具
+        if (functionName.startsWith('mcp_')) {
+          if (!mcpClient) {
+            throw new Error('MCP Client 尚未连接');
+          }
+
+          // 去掉 mcp_ 前缀，获取 MCP Server 原始工具名称
+          const mcpToolName = functionName.slice(4);
+
+          result = await mcpClient.callTool({
+            name: mcpToolName,
+            arguments: args,
+          });
+
+          // 检查 MCP 工具是否执行失败
+          if (result.isError) {
+            throw new Error(
+              result.content
+                ?.map((item) => item.text || '')
+                .join('\n') || 'MCP 工具执行失败'
+            );
+          }
+
+          return {
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            content: JSON.stringify({
+              success: true,
+              result: result.structuredContent ?? result.content,
+            }),
+          };
+        }
+
+        // 原有本地工具
+        const handler = toolHandlers[functionName];
+
+        // 检查本地工具是否在白名单中
+        if (!handler) {
+          throw new Error(`不支持的工具：${functionName}`);
+        }
+
+        result = await handler(args);
 
         return {
           role: 'tool',
@@ -452,7 +551,7 @@ const server = http.createServer(async (req, res) => {
 
       const { toolCalls } = await streamChatCompletion({
         messages: conversationMessages,
-        ...(allowTools ? { tools, toolChoice: 'auto' } : {}),
+        ...(allowTools ? { tools: getAllTools(), toolChoice: 'auto' } : {}),
         signal: abortController.signal,
         requestErrorLabel: 'DeepSeek API 错误',
         emptyStreamMessage: 'DeepSeek 没有返回流式数据',
@@ -527,6 +626,35 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`DeepSeek AI 服务运行于 http://localhost:${PORT}`);
+server.listen(PORT, async () => {
+  console.log(`Server running on port ${PORT}`);
+
+  await connectMcpServer();
+});
+
+// 关闭 MCP Client
+async function closeMcpServer() {
+  try {
+    if (mcpClient) {
+      await mcpClient.close();
+      console.log('MCP Client 已关闭');
+    }
+  } catch (error) {
+    console.error('关闭 MCP Client 失败：', error.message);
+  }
+}
+
+// 监听服务退出信号
+process.on('SIGINT', async () => {
+  await closeMcpServer();
+  server.close(() => {
+    process.exit(0);
+  });
+});
+
+process.on('SIGTERM', async () => {
+  await closeMcpServer();
+  server.close(() => {
+    process.exit(0);
+  });
 });
